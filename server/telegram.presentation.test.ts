@@ -23,6 +23,10 @@ import {
   formatShopSummary,
   formatSupportPrompt,
   formatSupportSubmitted,
+  formatSupportDescriptionPrompt,
+  formatSupportFollowupAdded,
+  formatSupportTicketDetail,
+  formatSupportTicketClosedForUser,
   resolveNotificationChatId,
       diagnoseConfiguredAdminChatId,
     resolveConfiguredAdminChatId,
@@ -169,10 +173,30 @@ describe("Telegram presentation and notification helpers", () => {
     expect(order).toContain("<pre>activation-link</pre>");
     expect(home).toContain("✅ Membership active");
     expect(formatMembershipMessage()).toContain("🔐 <b>Membership required</b>");
-    expect(formatSupportPrompt()).toContain("🆘 <b>Support</b>");
-    expect(formatSupportPrompt()).toContain("next message");
-    expect(formatSupportPrompt()).not.toContain("/support your message");
-    expect(formatSupportSubmitted("42")).toContain("✅ <b>Support request received</b>");
+    expect(formatSupportPrompt()).toContain("🆘 <b>Support Center</b>");
+    expect(formatSupportPrompt()).toContain("Choose a category below to continue.");
+    expect(formatSupportPrompt(42)).toContain("You already have an open ticket: #42");
+    expect(formatSupportPrompt(42)).toContain("as many messages, photos, videos, or files as you need");
+    expect(formatSupportPrompt(42)).toContain("until an admin manually closes it");
+    expect(formatSupportDescriptionPrompt("other")).toContain("Describe your problem");
+    expect(formatSupportDescriptionPrompt("other")).toContain("attach a <b>photo, video, or document</b>");
+    expect(formatSupportSubmitted("42")).toContain("✅ <b>Ticket opened — #42</b>");
+    expect(formatSupportSubmitted("42")).toContain("You can keep sending messages here");
+    expect(formatSupportSubmitted("42")).toContain("as many messages, photos, videos, or files as you need");
+    expect(formatSupportFollowupAdded(42)).toContain("Added to support ticket #42");
+    const ticketDetail = formatSupportTicketDetail(
+      { id: 42, category: "other", status: "answered", message: "first", createdAt: "2026-12-10T04:00:00.000Z" },
+      [
+        { senderType: "user", message: "first", createdAt: "2026-12-10T04:00:00.000Z" },
+        { senderType: "user", message: "📎 Photo attachment", mediaType: "photo", createdAt: "2026-12-10T04:01:00.000Z" },
+        { senderType: "admin", message: "checking", createdAt: "2026-12-10T04:02:00.000Z" },
+      ],
+    );
+    expect(ticketDetail).toContain("Answered — ticket still open");
+    expect(ticketDetail).toContain("💬 <b>Conversation</b>");
+    expect(ticketDetail).toContain("Photo attachment");
+    expect(ticketDetail).toContain("checking");
+    expect(formatSupportTicketClosedForUser(42)).toContain("closed by an admin");
     expect(resolveConfiguredAdminChatId({ legacy: "7729451498" })).toBe(7729451498);
     expect(resolveConfiguredAdminChatId({ legacy: "" })).toBeNull();
     expect(diagnoseConfiguredAdminChatId({ legacy: "7729451498" })).toMatchObject({ source: "explicit", rawPresent: true, rawLength: 10, trimmedLength: 10, masked: "77••••98", valid: true, reason: "valid positive private chat ID" });
@@ -273,6 +297,8 @@ describe("Telegram presentation and notification helpers", () => {
     expect(parseTelegramCallbackAction("orders")).toEqual({ kind: "orders" });
     expect(parseTelegramCallbackAction("profile")).toEqual({ kind: "profile" });
     expect(parseTelegramCallbackAction("support")).toEqual({ kind: "support" });
+    expect(parseTelegramCallbackAction("support_continue:42")).toEqual({ kind: "support_continue", id: 42 });
+    expect(parseTelegramCallbackAction("support_close:42")).toEqual({ kind: "support_close", id: 42 });
     expect(parseTelegramCallbackAction("verify_membership")).toEqual({ kind: "verify_membership" });
     expect(parseTelegramCallbackAction("shop")).toEqual({ kind: "shop", id: 0 });
     expect(parseTelegramCallbackAction("shop:2")).toEqual({ kind: "shop", id: 2 });

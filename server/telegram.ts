@@ -1,5 +1,5 @@
 import type { Request, Response } from "express";
-import { and, desc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import { getDb } from "./db";
 import { binancePayDeposits, botSettings, botUsers, broadcasts, freeClaims, notificationDeliveries, orders, paymentIntents, priceAlerts, products, referrals, supportTicketMessages, supportTickets, telegramStarsWalletPayments, walletLedger } from "../drizzle/schema";
 import { findBinancePayTransaction } from "./binancePay";
@@ -13,7 +13,7 @@ type TelegramUser = { id: number; username?: string; first_name?: string; last_n
 type TelegramChat = { id: number; type: string };
 type TelegramMessageEntity = { type: string; offset: number; length: number; custom_emoji_id?: string };
 type TelegramSuccessfulPayment = { currency: string; total_amount: number; invoice_payload: string; telegram_payment_charge_id: string; provider_payment_charge_id?: string };
-type TelegramMessage = { message_id: number; from?: TelegramUser; chat: TelegramChat; text?: string; entities?: TelegramMessageEntity[]; caption?: string; photo?: Array<{ file_id: string }>; video?: { file_id: string }; reply_markup?: unknown; reply_to_message?: TelegramMessage; successful_payment?: TelegramSuccessfulPayment };
+type TelegramMessage = { message_id: number; from?: TelegramUser; chat: TelegramChat; text?: string; entities?: TelegramMessageEntity[]; caption?: string; photo?: Array<{ file_id: string }>; video?: { file_id: string }; reply_markup?: unknown; reply_to_message?: TelegramMessage; successful_payment?: TelegramSuccessfulPayment; document?: { file_id: string; file_name?: string } };
 type TelegramCallbackQuery = { id: string; from: TelegramUser; message?: TelegramMessage; data?: string };
 type TelegramPreCheckoutQuery = { id: string; from: TelegramUser; currency: string; total_amount: number; invoice_payload: string };
 type TelegramUpdate = { update_id: number; message?: TelegramMessage; callback_query?: TelegramCallbackQuery; pre_checkout_query?: TelegramPreCheckoutQuery; channel_post?: TelegramMessage };
@@ -169,6 +169,10 @@ const pendingTelegramStarsWalletTopups = new Map<number, { amountCents?: number;
 type SupportCategory = "completed_order" | "payment_verification" | "bot_issue" | "other";
 type SupportDraft = { step: "category" | "order" | "payment_method" | "description"; category?: SupportCategory; orderId?: number; paymentMethod?: string; expiresAt: number };
 const pendingSupportMessages = new Map<number, SupportDraft>();
+// Which open ticket plain messages/photos/videos/files should be added to.
+// Set when a ticket is created or the user taps "Add message" on a ticket;
+// falls back to the most recently updated open ticket after a restart.
+const activeSupportTickets = new Map<number, number>();
 const SUPPORT_MESSAGE_WINDOW_MS = 20 * 60 * 1000;
 const SUPPORT_TICKET_PAGE_SIZE = 5;
 const pendingBinancePayPurchases = new Map<number, { intentId: number; expiresAt: number }>();
@@ -303,10 +307,10 @@ function applyConfiguredCustomEmojiButtons(replyMarkup: unknown) {
 async function sendMessage(chatId: number, text: string, replyMarkup?: unknown) {
   return telegramCall("sendMessage", { chat_id: chatId, text: applyConfiguredCustomEmojis(normalizeTelegramMessageText(text)), parse_mode: "HTML", reply_markup: applyConfiguredCustomEmojiButtons(replyMarkup) });
 }
-async function sendSupportMedia(chatId: number, mediaType: "photo" | "video", fileId: string, caption?: string) {
+async function sendSupportMedia(chatId: number, mediaType: "photo" | "video" | "document", fileId: string, caption?: string) {
   const body: Record<string, unknown> = { chat_id: chatId, [mediaType]: fileId };
   if (caption?.trim()) { body.caption = applyConfiguredCustomEmojis(normalizeTelegramMessageText(caption)).slice(0, 1024); body.parse_mode = "HTML"; }
-  return telegramCall(mediaType === "photo" ? "sendPhoto" : "sendVideo", body);
+  return telegramCall(mediaType === "photo" ? "sendPhoto" : mediaType === "video" ? "sendVideo" : "sendDocument", body);
 }
 
 const TELEGRAM_MESSAGE_LIMIT = 4096;
@@ -602,38 +606,83 @@ export function formatMembershipMessage() {
   return "🔐 <b>Membership required</b>\n\nJoin both ToolsMania spaces below, then tap <b>✅ I have joined</b> to unlock the bot.";
 }
 
-export function formatSupportPrompt() {
-  return "🆘 <b>Support</b>\n\nChoose the type of issue you need help with, then send the requested details in your next message.\n\n⏱️ Replies can take up to <b>24 hours</b>, although they normally arrive much sooner. Please avoid creating duplicate tickets for the same issue.";
+export const SUPPORT_OPEN_TICKET_NOTICE = "💬 <b>This ticket stays open until an admin manually closes it.</b>\\nYou can send <b>as many messages, photos, videos, or files as you need</b> here — every message you send in this chat will be added to this ticket. Please do not create a duplicate ticket for the same issue.";
+export function formatSupportPrompt(openTicketId?: number) {
+  const openTicket = openTicketId ? `\\n\\n🟢 <b>You already have an open ticket: #${openTicketId}</b>\\nTap <b>💬 Continue ticket #${openTicketId}</b> below, or simply send your message, photo, video, or file here and it will be added to that ticket.\\n\\n${SUPPORT_OPEN_TICKET_NOTICE}\\n\\nFor a <b>different</b> issue, start a new ticket:` : "";
+  return `🆘 <b>Support Center</b>\\n\\nTell us what you need help with. Your message will go straight to our team.${openTicket}\\n\\nChoose a category below to continue.\\n\\n⏱️ Replies can take up to <b>24 hours</b>, although they normally arrive much sooner.`;
 }
 export function formatSupportDescriptionPrompt(category: SupportCategory, context?: { orderName?: string; paymentMethod?: string }) {
-  if (category === "payment_verification") return `💳 <b>Payment verification support</b>\n\nPayment method: <b>${context?.paymentMethod ?? "Not selected"}</b>\n\nPlease describe the issue and include:\n• how much you sent\n• the exact auto-verification error\n• your transaction hash\n\n⏱️ Replies can take up to <b>24 hours</b>, normally much sooner. Avoid duplicate tickets.`;
-  if (category === "completed_order") return `📦 <b>Completed-order support</b>\n\nRelated product: <b>${context?.orderName ?? "Selected order"}</b>\n\nPlease describe the issue with this completed order. Include any relevant delivery details.\n\n⏱️ Replies can take up to <b>24 hours</b>, normally much sooner. Avoid duplicate tickets.`;
-  return `📝 <b>${category === "bot_issue" ? "Bot issue support" : "Other support"}</b>\n\nPlease describe the issue clearly.\n\n⏱️ Replies can take up to <b>24 hours</b>, normally much sooner. Avoid duplicate tickets.`;
+  const labels: Record<SupportCategory, string> = { completed_order: "Order issue", payment_verification: "Payment issue", bot_issue: "Bot issue", other: "Other" };
+  const detail = category === "payment_verification"
+    ? `\\nPayment method: <b>${context?.paymentMethod ?? "Not selected"}</b>\\n\\nPlease include:\\n• how much you sent\\n• the exact auto-verification error\\n• your transaction hash`
+    : category === "completed_order"
+      ? `\\nRelated product: <b>${context?.orderName ?? "Selected order"}</b>\\n\\nPlease include any relevant delivery details.`
+      : "";
+  return `📝 <b>Describe your problem</b>\\n\\nCategory: <b>${labels[category]}</b>${detail}\\n\\nType your message below — you can attach a <b>photo, video, or document</b> if it helps. That creates your ticket.\\n\\n${SUPPORT_OPEN_TICKET_NOTICE}\\n\\n⏱️ Replies can take up to <b>24 hours</b>, normally much sooner.`;
 }
 export function supportDescriptionKeyboard() {
-  return keyboard([[{ text: "✖️ Cancel", callback_data: "support_cancel" }]]);
+  return keyboard([[{ text: "❌ Cancel", callback_data: "support_cancel" }]]);
 }
-export function formatSupportTicketDetail(ticket: { id: number; category?: string | null; status: string; message: string; paymentMethod?: string | null; paymentAmountCents?: number | null; transactionHash?: string | null; adminReply?: string | null; orderName?: string | null; createdAt: Date | string }) {
+export type SupportConversationMessage = { senderType: string; message: string; mediaType?: string | null; createdAt: Date | string };
+function supportStatusLabel(status: string) {
+  if (status === "closed") return "🔒 Closed";
+  if (status === "answered") return "🟡 Answered — ticket still open";
+  return "🟢 Open";
+}
+function formatSupportConversation(messages: SupportConversationMessage[]) {
+  if (!messages.length) return "";
+  const shown = messages.slice(-12);
+  const omitted = messages.length - shown.length;
+  const lines = shown.map((entry) => {
+    const who = entry.senderType === "admin" ? "🛠️ <b>Support</b>" : "👤 <b>You</b>";
+    const when = new Date(entry.createdAt).toISOString().replace("T", " ").slice(0, 16) + " UTC";
+    const media = entry.mediaType && !/attachment/i.test(entry.message) ? `\\n📎 ${entry.mediaType === "document" ? "File" : entry.mediaType[0].toUpperCase() + entry.mediaType.slice(1)} attached` : "";
+    const body = entry.message.replace(/[<&>]/g, "").slice(0, 280);
+    return `${who} · ${when}\\n${body}${media}`;
+  });
+  return `\\n\\n💬 <b>Conversation</b>${omitted > 0 ? ` (latest ${shown.length} of ${messages.length} messages)` : ""}\\n\\n${lines.join("\\n\\n")}`;
+}
+export function formatSupportTicketDetail(ticket: { id: number; category?: string | null; status: string; message: string; paymentMethod?: string | null; paymentAmountCents?: number | null; transactionHash?: string | null; adminReply?: string | null; orderName?: string | null; createdAt: Date | string }, conversation: SupportConversationMessage[] = []) {
   const category = (ticket.category ?? "other").replaceAll("_", " ");
-  const context = ticket.orderName ? `\n📦 Product: <b>${ticket.orderName.replace(/[<&>]/g, "")}</b>` : "";
-  const payment = ticket.paymentMethod ? `\n💳 Payment method: <b>${ticket.paymentMethod.replace(/[<&>]/g, "")}</b>` : "";
-  const amount = ticket.paymentAmountCents ? `\n💰 Amount sent: <b>$${(ticket.paymentAmountCents / 100).toFixed(2)}</b>` : "";
-  const hash = ticket.transactionHash ? `\n🧾 Transaction hash: <code>${ticket.transactionHash.replace(/[<&>]/g, "")}</code>` : "";
-  const reply = ticket.adminReply?.trim() ? `\n\n💬 <b>Admin answer</b>\n${ticket.adminReply.replace(/[<&>]/g, "")}` : "\n\n💬 No admin answer yet.";
+  const context = ticket.orderName ? `\\n📦 Product: <b>${ticket.orderName.replace(/[<&>]/g, "")}</b>` : "";
+  const payment = ticket.paymentMethod ? `\\n💳 Payment method: <b>${ticket.paymentMethod.replace(/[<&>]/g, "")}</b>` : "";
+  const amount = ticket.paymentAmountCents ? `\\n💰 Amount sent: <b>$${(ticket.paymentAmountCents / 100).toFixed(2)}</b>` : "";
+  const hash = ticket.transactionHash ? `\\n🧾 Transaction hash: <code>${ticket.transactionHash.replace(/[<&>]/g, "")}</code>` : "";
   const created = new Date(ticket.createdAt).toISOString().replace("T", " ").slice(0, 16) + " UTC";
-  return `🆘 <b>Support ticket #${ticket.id}</b>\n\n📌 Status: <b>${ticket.status}</b>\n🏷️ Category: <b>${category}</b>${context}${payment}${amount}${hash}\n🗓️ Created: <b>${created}</b>\n\n📝 <b>Your message</b>\n${ticket.message.replace(/[<&>]/g, "")}${reply}`;
+  const history = conversation.length ? formatSupportConversation(conversation) : `\\n\\n📝 <b>Your message</b>\\n${ticket.message.replace(/[<&>]/g, "")}${ticket.adminReply?.trim() ? `\\n\\n💬 <b>Admin answer</b>\\n${ticket.adminReply.replace(/[<&>]/g, "")}` : "\\n\\n💬 No admin answer yet."}`;
+  const footer = ticket.status === "closed" ? "\\n\\n🔒 <b>This ticket was closed by an admin.</b>\\nIf you still need help, please open a new ticket." : `\\n\\n${SUPPORT_OPEN_TICKET_NOTICE}`;
+  return `🆘 <b>Support ticket #${ticket.id}</b>\\n\\n📌 Status: <b>${supportStatusLabel(ticket.status)}</b>\\n🏷️ Category: <b>${category}</b>${context}${payment}${amount}${hash}\\n🗓️ Created: <b>${created}</b>${history}${footer}`;
 }
-
 export function formatSupportSubmitted(ticketId: string) {
-  return `✅ <b>Support request received</b>\n\nTicket: <b>#${ticketId}</b>\nOur team will review it shortly. Replies can take up to <b>24 hours</b>, although they normally arrive much sooner. Please avoid duplicate tickets; use <b>My tickets</b> to check the status and replies.`;
+  return `✅ <b>Ticket opened — #${ticketId}</b>\\n\\nOur team has been notified. You can keep sending messages here — they will go straight to the ticket. Replies can take up to <b>24 hours</b>, although they normally arrive much sooner.\\n\\n${SUPPORT_OPEN_TICKET_NOTICE}\\n\\nUse <b>My tickets</b> anytime to see the full conversation.`;
 }
-function supportCategoryKeyboard() {
+export function formatSupportFollowupAdded(ticketId: number) {
+  return `💭 <b>Added to support ticket #${ticketId}</b>\\n\\nOur team will reply here. You are chatting with support — this is not a payment or order.\\n\\n${SUPPORT_OPEN_TICKET_NOTICE}`;
+}
+export function formatSupportContinuePrompt(ticketId: number) {
+  return `💬 <b>Ticket #${ticketId} is open</b>\\n\\nSend your message, photo, video, or file here now — it will be added to this ticket.\\n\\n${SUPPORT_OPEN_TICKET_NOTICE}`;
+}
+export function formatSupportTicketClosedForUser(ticketId: number) {
+  return `🔒 <b>Support ticket #${ticketId} has been closed by an admin.</b>\\n\\nThank you for contacting ToolsMania support. If you need help with a new issue, please open a new ticket from <b>Support</b>.`;
+}
+export function supportOpenTicketKeyboard(ticketId: number) {
   return keyboard([
-    [{ text: "📦 Completed order", callback_data: "support_category:completed_order" }],
-    [{ text: "💳 Payment verification", callback_data: "support_category:payment_verification" }],
+    [{ text: "💬 Add message / photo / video", callback_data: `support_continue:${ticketId}` }],
+    [{ text: "❌ Close Ticket", callback_data: `support_close:${ticketId}` }, { text: "⌂ Main Menu", callback_data: "home" }],
+    [{ text: "📋 My tickets", callback_data: "support_history" }],
+  ]);
+}
+export function formatSupportTicketClosedByUser(ticketId: number) {
+  return `🔒 <b>Support ticket #${ticketId} closed.</b>\\n\\nThank you for contacting ToolsMania support. If you need help with a new issue, please open a new ticket from <b>Support</b>.`;
+}
+function supportCategoryKeyboard(openTicketId?: number) {
+  return keyboard([
+    ...(openTicketId ? [[{ text: `💬 Continue ticket #${openTicketId}`, callback_data: `support_continue:${openTicketId}` }]] : []),
+    [{ text: "📦 Order issue", callback_data: "support_category:completed_order" }],
+    [{ text: "💳 Payment issue", callback_data: "support_category:payment_verification" }],
     [{ text: "🤖 Bot issue", callback_data: "support_category:bot_issue" }],
     [{ text: "📝 Other", callback_data: "support_category:other" }],
-    [{ text: "📋 My tickets", callback_data: "support_history" }, { text: "✖️ Cancel", callback_data: "support_cancel" }],
+    [{ text: "📋 My tickets", callback_data: "support_history" }, { text: "⌂ Main Menu", callback_data: "home" }],
   ]);
 }
 function supportPaymentKeyboard() {
@@ -660,8 +709,9 @@ function supportTicketListKeyboard(rows: Array<{ id: number; status: string; cat
   buttons.push([{ text: "➕ New ticket", callback_data: "support_new" }, { text: "⌂ Home", callback_data: "home" }]);
   return keyboard(buttons);
 }
-function supportTicketDetailKeyboard() {
-  return keyboard([[{ text: "📋 My tickets", callback_data: "support_history" }], [{ text: "➕ New ticket", callback_data: "support_new" }, { text: "⌂ Home", callback_data: "home" }]]);
+function supportTicketDetailKeyboard(ticket?: { id: number; status: string }) {
+  const addMessage = ticket && ticket.status !== "closed" ? [[{ text: "💬 Add message / photo / video", callback_data: `support_continue:${ticket.id}` }], [{ text: "❌ Close Ticket", callback_data: `support_close:${ticket.id}` }]] : [];
+  return keyboard([...addMessage, [{ text: "📋 My tickets", callback_data: "support_history" }], [{ text: "➕ New ticket", callback_data: "support_new" }, { text: "⌂ Main Menu", callback_data: "home" }]]);
 }
 
 export function formatBotInfoMessage(totalUsers: number, completedOrders: number, links?: { channelUrl?: string; groupUrl?: string }) {
@@ -713,21 +763,27 @@ async function deliverSupportTicket(ticketId: string, user: TelegramUser, body: 
   await sendMessage(adminChatId, `<b>New support ticket #${ticketId}</b>\nFrom: ${user.first_name ?? "User"}${user.username ? ` (@${user.username})` : ""}\nTelegram ID: <code>${user.id}</code>\n\n${body}\n\nReply with:\n<code>/reply ${ticketId} your response</code>`);
 }
 
-type SupportMedia = { type: "photo" | "video"; fileId: string };
+type SupportMedia = { type: "photo" | "video" | "document"; fileId: string };
 function supportMediaFromMessage(message: TelegramMessage): SupportMedia | undefined {
   if (message.photo?.length) return { type: "photo", fileId: message.photo[message.photo.length - 1].file_id };
   if (message.video?.file_id) return { type: "video", fileId: message.video.file_id };
+  if (message.document?.file_id) return { type: "document", fileId: message.document.file_id };
   return undefined;
 }
+function supportMediaLabel(media?: SupportMedia) { return media?.type === "document" ? "File" : media?.type === "video" ? "Video" : "Photo"; }
 async function recordSupportMessage(ticketId: number, senderType: "user" | "admin", message: string, media?: SupportMedia) {
   const db = await getDb();
   if (!db) throw new Error("Database is unavailable");
   await db.insert(supportTicketMessages).values({ supportTicketId: ticketId, senderType, message, mediaType: media?.type ?? null, mediaFileId: media?.fileId ?? null });
 }
-async function findOpenSupportTicket(botUserId: number) {
+async function findOpenSupportTicket(botUserId: number, preferredTicketId?: number) {
   const db = await getDb();
   if (!db) return undefined;
-  return (await db.select().from(supportTickets).where(and(eq(supportTickets.botUserId, botUserId), inArray(supportTickets.status, ["open", "answered"]))).limit(1))[0];
+  if (preferredTicketId) {
+    const preferred = (await db.select().from(supportTickets).where(and(eq(supportTickets.id, preferredTicketId), eq(supportTickets.botUserId, botUserId), inArray(supportTickets.status, ["open", "answered"]))).limit(1))[0];
+    if (preferred) return preferred;
+  }
+  return (await db.select().from(supportTickets).where(and(eq(supportTickets.botUserId, botUserId), inArray(supportTickets.status, ["open", "answered"]))).orderBy(desc(supportTickets.updatedAt), desc(supportTickets.id)).limit(1))[0];
 }
 async function forwardSupportFollowup(ticketId: number, user: TelegramUser, body: string, media?: SupportMedia) {
   const adminChatId = configuredAdminChatId();
@@ -763,10 +819,44 @@ async function submitSupportTicket(user: TelegramUser, body: string, draft: Supp
   return ticketId;
 }
 
-async function showSupportMenu(chatId: number, messageId?: number) {
-  await respond(chatId, formatSupportPrompt(), supportCategoryKeyboard(), messageId);
+async function showSupportMenu(chatId: number, messageId?: number, userId?: number) {
+  let openTicketId: number | undefined;
+  if (userId) {
+    const db = await getDb();
+    const account = db ? (await db.select().from(botUsers).where(eq(botUsers.telegramUserId, userId)).limit(1))[0] : undefined;
+    openTicketId = account ? (await findOpenSupportTicket(account.id, activeSupportTickets.get(userId)))?.id : undefined;
+  }
+  await respond(chatId, formatSupportPrompt(openTicketId), supportCategoryKeyboard(openTicketId), messageId);
+}
+async function showSupportContinue(chatId: number, userId: number, ticketId: number, messageId?: number) {
+  const db = await getDb();
+  const account = db ? (await db.select().from(botUsers).where(eq(botUsers.telegramUserId, userId)).limit(1))[0] : undefined;
+  const ticket = account && db ? (await db.select().from(supportTickets).where(and(eq(supportTickets.id, ticketId), eq(supportTickets.botUserId, account.id))).limit(1))[0] : undefined;
+  if (!ticket) return respond(chatId, "⚠️ That support ticket was not found in your account.", supportTicketDetailKeyboard(), messageId);
+  if (ticket.status === "closed") return showSupportTicketDetail(chatId, userId, ticketId, messageId);
+  activeSupportTickets.set(userId, ticket.id);
+  pendingSupportMessages.delete(userId);
+  return respond(chatId, formatSupportContinuePrompt(ticket.id), supportOpenTicketKeyboard(ticket.id), messageId);
 }
 
+async function closeUserSupportTicket(chatId: number, userId: number, ticketId: number, messageId?: number) {
+  const db = await getDb();
+  const account = db ? (await db.select().from(botUsers).where(eq(botUsers.telegramUserId, userId)).limit(1))[0] : undefined;
+  const ticket = account && db ? (await db.select().from(supportTickets).where(and(eq(supportTickets.id, ticketId), eq(supportTickets.botUserId, account.id))).limit(1))[0] : undefined;
+  if (!ticket) return respond(chatId, "⚠️ That support ticket was not found in your account.", supportTicketDetailKeyboard(), messageId);
+  if (ticket.status === "closed") return showSupportTicketDetail(chatId, userId, ticketId, messageId);
+  await db!.update(supportTickets).set({ status: "closed", updatedAt: new Date() }).where(and(eq(supportTickets.id, ticket.id), inArray(supportTickets.status, ["open", "answered"])));
+  if (activeSupportTickets.get(userId) === ticket.id) activeSupportTickets.delete(userId);
+  pendingSupportMessages.delete(userId);
+  scheduleDriveSync("support_ticket");
+  const adminChatId = configuredAdminChatId();
+  if (adminChatId !== null) {
+    await sendMessage(adminChatId, `🔒 <b>Support ticket #${ticket.id} was closed by the user.</b>`).catch((error) => {
+      console.error(`[Telegram][Support] ticket #${ticket.id} closed by user; admin notification failed: ${error instanceof Error ? error.message : String(error)}`);
+    });
+  }
+  return respond(chatId, formatSupportTicketClosedByUser(ticket.id), supportCategoryKeyboard(), messageId);
+}
 async function showSupportOrderPicker(chatId: number, userId: number, page = 0, messageId?: number) {
   const db = await getDb();
   if (!db) throw new Error("Database is unavailable");
@@ -797,7 +887,7 @@ async function showSupportHistory(chatId: number, userId: number, page = 0, mess
   const safePage = Math.min(Math.max(page, 0), pageCount - 1);
   const pageRows = rows.slice(safePage * SUPPORT_TICKET_PAGE_SIZE, (safePage + 1) * SUPPORT_TICKET_PAGE_SIZE);
   if (!pageRows.length) return respond(chatId, "📋 <b>My support tickets</b>\n\nYou have not created any support tickets yet.", supportCategoryKeyboard(), messageId);
-  await respond(chatId, `📋 <b>My support tickets</b>\n\nChoose a ticket to view its message, status, and admin answer. Page <b>${safePage + 1}</b> of <b>${pageCount}</b>.`, supportTicketListKeyboard(pageRows.map((ticket) => ({ id: ticket.id, status: ticket.status, category: ticket.category })), safePage, pageCount), messageId);
+  await respond(chatId, `📋 <b>My support tickets</b>\n\nChoose a ticket to view the full conversation and status. Page <b>${safePage + 1}</b> of <b>${pageCount}</b>.`, supportTicketListKeyboard(pageRows.map((ticket) => ({ id: ticket.id, status: ticket.status, category: ticket.category })), safePage, pageCount), messageId);
 }
 
 async function showSupportTicketDetail(chatId: number, userId: number, ticketId: number, messageId?: number) {
@@ -808,7 +898,8 @@ async function showSupportTicketDetail(chatId: number, userId: number, ticketId:
   if (!ticket) return respond(chatId, "⚠️ That support ticket was not found in your account.", supportTicketDetailKeyboard(), messageId);
   const order = ticket.relatedOrderId ? (await db.select().from(orders).where(eq(orders.id, ticket.relatedOrderId)).limit(1))[0] : undefined;
   const product = order ? (await db.select().from(products).where(eq(products.id, order.productId)).limit(1))[0] : undefined;
-  await respond(chatId, formatSupportTicketDetail({ ...ticket, orderName: product?.name ?? null }), supportTicketDetailKeyboard(), messageId);
+  const conversation = await db.select().from(supportTicketMessages).where(eq(supportTicketMessages.supportTicketId, ticket.id)).orderBy(asc(supportTicketMessages.id));
+  await respond(chatId, formatSupportTicketDetail({ ...ticket, orderName: product?.name ?? null }, conversation), supportTicketDetailKeyboard(ticket), messageId);
 }
 
 async function beginSupportCategory(chatId: number, userId: number, category: SupportCategory, messageId?: number) {
@@ -922,6 +1013,8 @@ export function formatAdminTicketClosedMessage(ticketId: number) {
 async function closeAdminTicket(chatId: number, ticketId: number) {
   const db = await getDb();
   if (!db) throw new Error("Database is unavailable");
+  const existingTicket = (await db.select().from(supportTickets).where(eq(supportTickets.id, ticketId)).limit(1))[0];
+  const ticketOwner = existingTicket ? (await db.select().from(botUsers).where(eq(botUsers.id, existingTicket.botUserId)).limit(1))[0] : undefined;
   const updatedAt = new Date();
   const changed = await db.update(supportTickets)
     .set({ status: "closed", updatedAt })
@@ -932,6 +1025,12 @@ async function closeAdminTicket(chatId: number, ticketId: number) {
     void flushDriveSync().catch((error) => {
       console.error(`[Telegram][Support] ticket #${ticketId} closed locally; asynchronous Drive synchronization failed: ${error instanceof Error ? error.message : String(error)}`);
     });
+    if (ticketOwner) {
+      if (activeSupportTickets.get(ticketOwner.telegramUserId) === ticketId) activeSupportTickets.delete(ticketOwner.telegramUserId);
+      await sendMessage(ticketOwner.telegramUserId, formatSupportTicketClosedForUser(ticketId), supportCategoryKeyboard()).catch((error) => {
+        console.error(`[Telegram][Support] ticket #${ticketId} closed; user notification failed: ${error instanceof Error ? error.message : String(error)}`);
+      });
+    }
     return sendMessage(chatId, formatAdminTicketClosedMessage(ticketId), buildAdminKeyboard());
   }
   const ticket = (await db.select({ id: supportTickets.id, status: supportTickets.status }).from(supportTickets).where(eq(supportTickets.id, ticketId)).limit(1))[0];
@@ -1072,7 +1171,8 @@ async function handleAdminReply(message: TelegramMessage) {
   if (!ticket) return sendMessage(adminChatId, `⚠️ Support ticket #${ticketId} was not found.`).then(() => true);
   const user = (await db.select().from(botUsers).where(eq(botUsers.id, ticket.botUserId)).limit(1))[0];
   if (!user) return sendMessage(adminChatId, `⚠️ The user for support ticket #${ticketId} was not found.`).then(() => true);
-  await sendMessage(user.telegramUserId, `💬 <b>Support reply for ticket #${ticketId}</b>\n\n${response}`);
+  activeSupportTickets.set(user.telegramUserId, ticketId);
+  await sendMessage(user.telegramUserId, `💬 <b>Support reply for ticket #${ticketId}</b>\n\n${response}\n\n${SUPPORT_OPEN_TICKET_NOTICE}`, supportOpenTicketKeyboard(ticketId));
   await recordSupportMessage(ticketId, "admin", response);
   await db.update(supportTickets).set({ status: "answered", adminReply: response, repliedAt: new Date(), updatedAt: new Date() }).where(eq(supportTickets.id, ticketId));
   scheduleDriveSync("support_ticket");
@@ -1894,7 +1994,7 @@ async function createBinancePayPurchaseIntent(chatId: number, userId: number, pr
 export type TelegramCallbackAction =
   | { kind: "verify_membership" | "home" | "wallet" | "walletadd" | "walletbep20" | "walletstars" | "walletstars_pay" | "walletcancel" | "orders" | "profile" | "referrals" | "support" | "support_new" | "support_history" | "support_cancel" | "botinfo" | "admin_stats" | "admin_tickets" | "admin_broadcast_help" | "admin_settings" | "admin_diagnostics" | "admin_delete_help" }
   | { kind: "support_category"; category: SupportCategory }
-  | { kind: "support_order" | "support_payment" | "ticket_detail"; id: number }
+  | { kind: "support_order" | "support_payment" | "ticket_detail" | "support_continue" | "support_close"; id: number }
   | { kind: "support_page" | "tickets_page"; page: number }
   | { kind: "admin_close_ticket"; id: number }
   | { kind: "shop" | "product" | "reward" | "buy" | "customqty" | "pricealert" | "preorder"; id: number }
@@ -1916,6 +2016,10 @@ export function parseTelegramCallbackAction(data?: string): TelegramCallbackActi
   if (supportPaymentMatch) return { kind: "support_payment", id: Number(supportPaymentMatch[1]) };
   const ticketDetailMatch = value.match(/^ticket_detail:(\d+)$/);
   if (ticketDetailMatch) return { kind: "ticket_detail", id: Number(ticketDetailMatch[1]) };
+  const supportContinueMatch = value.match(/^support_continue:(\d+)$/);
+  if (supportContinueMatch) return { kind: "support_continue", id: Number(supportContinueMatch[1]) };
+  const supportCloseMatch = value.match(/^support_close:(\d+)$/);
+  if (supportCloseMatch) return { kind: "support_close", id: Number(supportCloseMatch[1]) };
   const supportPageMatch = value.match(/^support_page:(\d+)$/);
   if (supportPageMatch) return { kind: "support_page", page: Number(supportPageMatch[1]) };
   const ticketsPageMatch = value.match(/^tickets_page:(\d+)$/);
@@ -2024,7 +2128,7 @@ export async function handleCallback(query: TelegramCallbackQuery, options: { sk
   if (action.kind === "profile") return showProfile(chatId, userId, messageId);
   if (action.kind === "referrals") return showReferrals(chatId, userId, messageId);
   if (action.kind === "botinfo") return showBotInfo(chatId, messageId);
-  if (action.kind === "support" || action.kind === "support_new") return showSupportMenu(chatId, messageId);
+  if (action.kind === "support" || action.kind === "support_new") return showSupportMenu(chatId, messageId, userId);
   if (action.kind === "support_cancel") {
     pendingSupportMessages.delete(userId);
     return showHome(chatId, userId, messageId);
@@ -2032,11 +2136,13 @@ export async function handleCallback(query: TelegramCallbackQuery, options: { sk
   if (action.kind === "support_history") return showSupportHistory(chatId, userId, 0, messageId);
   if (action.kind === "tickets_page") return showSupportHistory(chatId, userId, action.page, messageId);
   if (action.kind === "ticket_detail") return showSupportTicketDetail(chatId, userId, action.id, messageId);
+  if (action.kind === "support_continue") return showSupportContinue(chatId, userId, action.id, messageId);
+  if (action.kind === "support_close") return closeUserSupportTicket(chatId, userId, action.id, messageId);
   if (action.kind === "support_category") return beginSupportCategory(chatId, userId, action.category, messageId);
   if (action.kind === "support_page") return showSupportOrderPicker(chatId, userId, action.page, messageId);
   if (action.kind === "support_order") {
     const draft = pendingSupportMessages.get(userId);
-    if (!draft || draft.step !== "order") return showSupportMenu(chatId, messageId);
+    if (!draft || draft.step !== "order") return showSupportMenu(chatId, messageId, userId);
     const db = await getDb();
     if (!db) throw new Error("Database is unavailable");
     const user = (await db.select().from(botUsers).where(eq(botUsers.telegramUserId, userId)).limit(1))[0];
@@ -2049,7 +2155,7 @@ export async function handleCallback(query: TelegramCallbackQuery, options: { sk
   if (action.kind === "support_payment") {
     const draft = pendingSupportMessages.get(userId);
     const paymentMethod = supportPaymentName(action.id);
-    if (!draft || draft.step !== "payment_method" || !paymentMethod) return showSupportMenu(chatId, messageId);
+    if (!draft || draft.step !== "payment_method" || !paymentMethod) return showSupportMenu(chatId, messageId, userId);
     pendingSupportMessages.set(userId, { ...draft, step: "description", paymentMethod, expiresAt: Date.now() + SUPPORT_MESSAGE_WINDOW_MS });
     return respond(chatId, formatSupportDescriptionPrompt("payment_verification", { paymentMethod }), supportDescriptionKeyboard(), messageId);
   }
@@ -2285,7 +2391,7 @@ export async function handleMessage(message: TelegramMessage) {
   }
   if (await handleAdminReply(message)) return;
   const user = message.from;
-  if (!user || (!message.text && !message.caption && !message.photo?.length && !message.video)) return;
+  if (!user || (!message.text && !message.caption && !message.photo?.length && !message.video && !message.document)) return;
   const messageText = message.text ?? message.caption ?? "";
   const isCommandMessage = messageText.trim().startsWith("/");
   const pendingTopup = pendingBinancePayTopups.get(user.id);
@@ -2363,29 +2469,32 @@ export async function handleMessage(message: TelegramMessage) {
     if (pendingSupport.step !== "description") {
       if (pendingSupport.step === "order") return showSupportOrderPicker(message.chat.id, user.id, 0);
       if (pendingSupport.step === "payment_method") return respond(message.chat.id, "Please choose a payment method using the buttons above.", supportPaymentKeyboard());
-      return showSupportMenu(message.chat.id);
+      return showSupportMenu(message.chat.id, undefined, user.id);
     }
     pendingSupportMessages.delete(user.id);
     try {
-      const ticketId = await submitSupportTicket(user, supportBody || `📎 ${supportMedia?.type === "video" ? "Video" : "Photo"} attachment`, pendingSupport, supportMedia);
-      return sendMessage(message.chat.id, formatSupportSubmitted(ticketId), supportCategoryKeyboard());
+      const ticketId = await submitSupportTicket(user, supportBody || `📎 ${supportMediaLabel(supportMedia)} attachment`, pendingSupport, supportMedia);
+      activeSupportTickets.set(user.id, Number(ticketId));
+      return sendMessage(message.chat.id, formatSupportSubmitted(ticketId), supportOpenTicketKeyboard(Number(ticketId)));
     } catch (error) {
       recordTelegramFailure("support_ticket", error, { userId: user.id, chatId: message.chat.id });
       return sendMessage(message.chat.id, "⚠️ Support is temporarily unavailable. Please try again later or contact the administrator directly.");
     }
   }
   if (pendingSupport && pendingSupport.expiresAt <= Date.now()) pendingSupportMessages.delete(user.id);
-  if (!supportBody.startsWith("/") && (supportBody || supportMedia)) {
+  const pendingQuantityForSupportGuard = pendingCustomQuantities.get(user.id);
+  if (!supportBody.startsWith("/") && (supportBody || supportMedia) && !(pendingQuantityForSupportGuard && pendingQuantityForSupportGuard.expiresAt > Date.now())) {
     const db = await getDb();
     const account = db ? (await db.select().from(botUsers).where(eq(botUsers.telegramUserId, user.id)).limit(1))[0] : undefined;
-    const openTicket = account ? await findOpenSupportTicket(account.id) : undefined;
+    const openTicket = account ? await findOpenSupportTicket(account.id, activeSupportTickets.get(user.id)) : undefined;
     if (openTicket) {
-      const body = supportBody || `📎 ${supportMedia?.type === "video" ? "Video" : "Photo"} attachment`;
+      const body = supportBody || `📎 ${supportMediaLabel(supportMedia)} attachment`;
       try {
         await recordSupportMessage(openTicket.id, "user", body, supportMedia);
         await db!.update(supportTickets).set({ status: "open", updatedAt: new Date() }).where(eq(supportTickets.id, openTicket.id));
+        activeSupportTickets.set(user.id, openTicket.id);
         await forwardSupportFollowup(openTicket.id, user, body, supportMedia);
-        return sendMessage(message.chat.id, `📨 Your message was added to support ticket #${openTicket.id}. An administrator will reply here.`, supportCategoryKeyboard());
+        return sendMessage(message.chat.id, formatSupportFollowupAdded(openTicket.id), supportOpenTicketKeyboard(openTicket.id));
       } catch (error) {
         recordTelegramFailure("support_followup", error, { userId: user.id, ticketId: openTicket.id, chatId: message.chat.id });
         return sendMessage(message.chat.id, "⚠️ Your support message could not be delivered. Please try again.");
@@ -2431,7 +2540,7 @@ export async function handleMessage(message: TelegramMessage) {
   if (command === "/orders") return showOrders(message.chat.id, user.id);
   if (command === "/profile") return showProfile(message.chat.id, user.id);
   if (command === "/support") {
-    return showSupportMenu(message.chat.id);
+    return showSupportMenu(message.chat.id, undefined, user.id);
   }
   if (command === "/extra_device") return sendMessage(message.chat.id, formatExtraDeviceMessage());
   return showHome(message.chat.id, user.id);
