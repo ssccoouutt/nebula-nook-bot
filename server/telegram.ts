@@ -606,10 +606,10 @@ export function formatMembershipMessage() {
   return "🔐 <b>Membership required</b>\n\nJoin both ToolsMania spaces below, then tap <b>✅ I have joined</b> to unlock the bot.";
 }
 
-export const SUPPORT_OPEN_TICKET_NOTICE = "💬 <b>This ticket stays open until an admin manually closes it.</b>\\nYou can send <b>as many messages, photos, videos, or files as you need</b> here — every message you send in this chat will be added to this ticket. Please do not create a duplicate ticket for the same issue.";
+export const SUPPORT_OPEN_TICKET_NOTICE = "💬 You can send any message, screenshot, or video here.";
 export function formatSupportPrompt(openTicketId?: number) {
-  const openTicket = openTicketId ? `\\n\\n🟢 <b>You already have an open ticket: #${openTicketId}</b>\\nTap <b>💬 Continue ticket #${openTicketId}</b> below, or simply send your message, photo, video, or file here and it will be added to that ticket.\\n\\n${SUPPORT_OPEN_TICKET_NOTICE}\\n\\nFor a <b>different</b> issue, start a new ticket:` : "";
-  return `🆘 <b>Support Center</b>\\n\\nTell us what you need help with. Your message will go straight to our team.${openTicket}\\n\\nChoose a category below to continue.\\n\\n⏱️ Replies can take up to <b>24 hours</b>, although they normally arrive much sooner.`;
+  if (openTicketId) return `🆘 <b>Support Center</b>\\n\\n🟢 <b>Open ticket #${openTicketId}</b>\\n\\n${SUPPORT_OPEN_TICKET_NOTICE}`;
+  return `🆘 <b>Support Center</b>\\n\\nTell us what you need help with. Your message will go straight to our team.\\n\\nChoose a category below to continue.`;
 }
 export function formatSupportDescriptionPrompt(category: SupportCategory, context?: { orderName?: string; paymentMethod?: string }) {
   const labels: Record<SupportCategory, string> = { completed_order: "Order issue", payment_verification: "Payment issue", bot_issue: "Bot issue", other: "Other" };
@@ -618,7 +618,7 @@ export function formatSupportDescriptionPrompt(category: SupportCategory, contex
     : category === "completed_order"
       ? `\\nRelated product: <b>${context?.orderName ?? "Selected order"}</b>\\n\\nPlease include any relevant delivery details.`
       : "";
-  return `📝 <b>Describe your problem</b>\\n\\nCategory: <b>${labels[category]}</b>${detail}\\n\\nType your message below — you can attach a <b>photo, video, or document</b> if it helps. That creates your ticket.\\n\\n${SUPPORT_OPEN_TICKET_NOTICE}\\n\\n⏱️ Replies can take up to <b>24 hours</b>, normally much sooner.`;
+  return `📝 <b>Describe your problem</b>\\n\\nCategory: <b>${labels[category]}</b>${detail}\\n\\n${SUPPORT_OPEN_TICKET_NOTICE}`;
 }
 export function supportDescriptionKeyboard() {
   return keyboard([[{ text: "❌ Cancel", callback_data: "support_cancel" }]]);
@@ -650,20 +650,20 @@ export function formatSupportTicketDetail(ticket: { id: number; category?: strin
   const hash = ticket.transactionHash ? `\\n🧾 Transaction hash: <code>${ticket.transactionHash.replace(/[<&>]/g, "")}</code>` : "";
   const created = new Date(ticket.createdAt).toISOString().replace("T", " ").slice(0, 16) + " UTC";
   const history = conversation.length ? formatSupportConversation(conversation) : `\\n\\n📝 <b>Your message</b>\\n${ticket.message.replace(/[<&>]/g, "")}${ticket.adminReply?.trim() ? `\\n\\n💬 <b>Admin answer</b>\\n${ticket.adminReply.replace(/[<&>]/g, "")}` : "\\n\\n💬 No admin answer yet."}`;
-  const footer = ticket.status === "closed" ? "\\n\\n🔒 <b>This ticket was closed by an admin.</b>\\nIf you still need help, please open a new ticket." : `\\n\\n${SUPPORT_OPEN_TICKET_NOTICE}`;
+  const footer = ticket.status === "closed" ? "\\n\\n🔒 <b>This ticket is closed.</b>" : `\\n\\n${SUPPORT_OPEN_TICKET_NOTICE}`;
   return `🆘 <b>Support ticket #${ticket.id}</b>\\n\\n📌 Status: <b>${supportStatusLabel(ticket.status)}</b>\\n🏷️ Category: <b>${category}</b>${context}${payment}${amount}${hash}\\n🗓️ Created: <b>${created}</b>${history}${footer}`;
 }
 export function formatSupportSubmitted(ticketId: string) {
-  return `✅ <b>Ticket opened — #${ticketId}</b>\\n\\nOur team has been notified. You can keep sending messages here — they will go straight to the ticket. Replies can take up to <b>24 hours</b>, although they normally arrive much sooner.\\n\\n${SUPPORT_OPEN_TICKET_NOTICE}\\n\\nUse <b>My tickets</b> anytime to see the full conversation.`;
+  return `✅ <b>Ticket opened — #${ticketId}</b>\\n\\nOur team has been notified.\\n\\n${SUPPORT_OPEN_TICKET_NOTICE}`;
 }
 export function formatSupportFollowupAdded(ticketId: number) {
-  return `💭 <b>Added to support ticket #${ticketId}</b>\\n\\nOur team will reply here. You are chatting with support — this is not a payment or order.\\n\\n${SUPPORT_OPEN_TICKET_NOTICE}`;
+  return `💭 <b>Added to support ticket #${ticketId}</b>\\n\\n${SUPPORT_OPEN_TICKET_NOTICE}`;
 }
 export function formatSupportContinuePrompt(ticketId: number) {
-  return `💬 <b>Ticket #${ticketId} is open</b>\\n\\nSend your message, photo, video, or file here now — it will be added to this ticket.\\n\\n${SUPPORT_OPEN_TICKET_NOTICE}`;
+  return `💬 <b>Ticket #${ticketId}</b>\\n\\n${SUPPORT_OPEN_TICKET_NOTICE}`;
 }
 export function formatSupportTicketClosedForUser(ticketId: number) {
-  return `🔒 <b>Support ticket #${ticketId} has been closed by an admin.</b>\\n\\nThank you for contacting ToolsMania support. If you need help with a new issue, please open a new ticket from <b>Support</b>.`;
+  return `🔒 <b>Support ticket #${ticketId} closed.</b>\\n\\nThank you for contacting ToolsMania support.`;
 }
 export function supportOpenTicketKeyboard(ticketId: number) {
   return keyboard([
@@ -673,11 +673,15 @@ export function supportOpenTicketKeyboard(ticketId: number) {
   ]);
 }
 export function formatSupportTicketClosedByUser(ticketId: number) {
-  return `🔒 <b>Support ticket #${ticketId} closed.</b>\\n\\nThank you for contacting ToolsMania support. If you need help with a new issue, please open a new ticket from <b>Support</b>.`;
+  return `🔒 <b>Support ticket #${ticketId} closed.</b>\\n\\nThank you for contacting ToolsMania support.`;
 }
 function supportCategoryKeyboard(openTicketId?: number) {
+  // One open ticket per customer: while a ticket is open, no new-ticket categories.
+  if (openTicketId) return keyboard([
+    [{ text: `💬 Continue ticket #${openTicketId}`, callback_data: `support_continue:${openTicketId}` }],
+    [{ text: "📋 My tickets", callback_data: "support_history" }, { text: "⌂ Main Menu", callback_data: "home" }],
+  ]);
   return keyboard([
-    ...(openTicketId ? [[{ text: `💬 Continue ticket #${openTicketId}`, callback_data: `support_continue:${openTicketId}` }]] : []),
     [{ text: "📦 Order issue", callback_data: "support_category:completed_order" }],
     [{ text: "💳 Payment issue", callback_data: "support_category:payment_verification" }],
     [{ text: "🤖 Bot issue", callback_data: "support_category:bot_issue" }],
@@ -797,6 +801,15 @@ async function submitSupportTicket(user: TelegramUser, body: string, draft: Supp
   if (!db) throw new Error("Database is unavailable");
   const botUser = (await db.select().from(botUsers).where(eq(botUsers.telegramUserId, user.id)).limit(1))[0];
   if (!botUser) throw new Error("Support user account is unavailable");
+  // One open ticket per customer: add the message to the existing ticket instead.
+  const existingTicket = await findOpenSupportTicket(botUser.id, activeSupportTickets.get(user.id));
+  if (existingTicket) {
+    await recordSupportMessage(existingTicket.id, "user", body, media);
+    await db.update(supportTickets).set({ status: "open", updatedAt: new Date() }).where(eq(supportTickets.id, existingTicket.id));
+    await forwardSupportFollowup(existingTicket.id, user, body, media);
+    scheduleDriveSync("support_ticket");
+    return { ticketId: String(existingTicket.id), existing: true };
+  }
   // Use SQLite RETURNING so duplicate messages cannot cause the notification to
   // reference an older open ticket. The returned ID is the exact row inserted and
   // is therefore the same ID used by the admin list, /reply, and /close.
@@ -816,7 +829,7 @@ async function submitSupportTicket(user: TelegramUser, body: string, draft: Supp
     if (adminChatId !== null) await sendSupportMedia(adminChatId, media.type, media.fileId, `📎 Ticket #${ticketId} attachment`);
   }
   scheduleDriveSync("support_ticket");
-  return ticketId;
+  return { ticketId, existing: false };
 }
 
 async function showSupportMenu(chatId: number, messageId?: number, userId?: number) {
@@ -903,6 +916,10 @@ async function showSupportTicketDetail(chatId: number, userId: number, ticketId:
 }
 
 async function beginSupportCategory(chatId: number, userId: number, category: SupportCategory, messageId?: number) {
+  // One open ticket per customer: send them back to their open ticket.
+  const db = await getDb();
+  const account = db ? (await db.select().from(botUsers).where(eq(botUsers.telegramUserId, userId)).limit(1))[0] : undefined;
+  if (account && await findOpenSupportTicket(account.id, activeSupportTickets.get(userId))) return showSupportMenu(chatId, messageId, userId);
   const expiresAt = Date.now() + SUPPORT_MESSAGE_WINDOW_MS;
   if (category === "completed_order") {
     pendingSupportMessages.set(userId, { step: "order", category, expiresAt });
@@ -2473,9 +2490,9 @@ export async function handleMessage(message: TelegramMessage) {
     }
     pendingSupportMessages.delete(user.id);
     try {
-      const ticketId = await submitSupportTicket(user, supportBody || `📎 ${supportMediaLabel(supportMedia)} attachment`, pendingSupport, supportMedia);
-      activeSupportTickets.set(user.id, Number(ticketId));
-      return sendMessage(message.chat.id, formatSupportSubmitted(ticketId), supportOpenTicketKeyboard(Number(ticketId)));
+      const submitted = await submitSupportTicket(user, supportBody || `📎 ${supportMediaLabel(supportMedia)} attachment`, pendingSupport, supportMedia);
+      activeSupportTickets.set(user.id, Number(submitted.ticketId));
+      return sendMessage(message.chat.id, submitted.existing ? formatSupportFollowupAdded(Number(submitted.ticketId)) : formatSupportSubmitted(submitted.ticketId), supportOpenTicketKeyboard(Number(submitted.ticketId)));
     } catch (error) {
       recordTelegramFailure("support_ticket", error, { userId: user.id, chatId: message.chat.id });
       return sendMessage(message.chat.id, "⚠️ Support is temporarily unavailable. Please try again later or contact the administrator directly.");

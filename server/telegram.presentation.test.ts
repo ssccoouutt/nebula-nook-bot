@@ -175,15 +175,14 @@ describe("Telegram presentation and notification helpers", () => {
     expect(formatMembershipMessage()).toContain("🔐 <b>Membership required</b>");
     expect(formatSupportPrompt()).toContain("🆘 <b>Support Center</b>");
     expect(formatSupportPrompt()).toContain("Choose a category below to continue.");
-    expect(formatSupportPrompt(42)).toContain("You already have an open ticket: #42");
-    expect(formatSupportPrompt(42)).toContain("as many messages, photos, videos, or files as you need");
-    expect(formatSupportPrompt(42)).toContain("until an admin manually closes it");
-    expect(formatSupportDescriptionPrompt("other")).toContain("Describe your problem");
-    expect(formatSupportDescriptionPrompt("other")).toContain("attach a <b>photo, video, or document</b>");
+    expect(formatSupportPrompt(42)).toContain("Open ticket #42");
+    expect(formatSupportPrompt(42)).toContain("You can send any message, screenshot, or video here.");
+    expect(formatSupportPrompt(42)).not.toContain("manually closes");
+        expect(formatSupportDescriptionPrompt("other")).toContain("Describe your problem");
+    expect(formatSupportDescriptionPrompt("other")).toContain("You can send any message, screenshot, or video here.");
     expect(formatSupportSubmitted("42")).toContain("✅ <b>Ticket opened — #42</b>");
-    expect(formatSupportSubmitted("42")).toContain("You can keep sending messages here");
-    expect(formatSupportSubmitted("42")).toContain("as many messages, photos, videos, or files as you need");
-    expect(formatSupportFollowupAdded(42)).toContain("Added to support ticket #42");
+    expect(formatSupportSubmitted("42")).toContain("You can send any message, screenshot, or video here.");
+        expect(formatSupportFollowupAdded(42)).toContain("Added to support ticket #42");
     const ticketDetail = formatSupportTicketDetail(
       { id: 42, category: "other", status: "answered", message: "first", createdAt: "2026-12-10T04:00:00.000Z" },
       [
@@ -196,7 +195,7 @@ describe("Telegram presentation and notification helpers", () => {
     expect(ticketDetail).toContain("💬 <b>Conversation</b>");
     expect(ticketDetail).toContain("Photo attachment");
     expect(ticketDetail).toContain("checking");
-    expect(formatSupportTicketClosedForUser(42)).toContain("closed by an admin");
+    expect(formatSupportTicketClosedForUser(42)).toContain("Support ticket #42 closed");
     expect(resolveConfiguredAdminChatId({ legacy: "7729451498" })).toBe(7729451498);
     expect(resolveConfiguredAdminChatId({ legacy: "" })).toBeNull();
     expect(diagnoseConfiguredAdminChatId({ legacy: "7729451498" })).toMatchObject({ source: "explicit", rawPresent: true, rawLength: 10, trimmedLength: 10, masked: "77••••98", valid: true, reason: "valid positive private chat ID" });
