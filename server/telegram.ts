@@ -607,9 +607,20 @@ export function formatMembershipMessage() {
 }
 
 export const SUPPORT_OPEN_TICKET_NOTICE = "💬 You can send any message, screenshot, or video here.";
-export function formatSupportPrompt(openTicketId?: number) {
-  if (openTicketId) return `🆘 <b>Support Center</b>\\n\\n🟢 <b>Open ticket #${openTicketId}</b>\\n\\n${SUPPORT_OPEN_TICKET_NOTICE}`;
-  return `🆘 <b>Support Center</b>\\n\\nTell us what you need help with. Your message will go straight to our team.\\n\\nChoose a category below to continue.`;
+export function supportAdminUsername() {
+  const configured = (process.env.TELEGRAM_ADMIN_USERNAME ?? "").trim().replace(/^https?:\/\/(t\.me|telegram\.me)\//i, "").replace(/^@/, "").split(/[/?#\s]/)[0];
+  return /^[A-Za-z0-9_]{5,}$/.test(configured) ? configured : "mrboyxd";
+}
+export function formatSupportPrompt() {
+  const admin = supportAdminUsername();
+  return `🆘 <b>Support</b>\\n\\nNeed help with an order or a payment? Message our admin in private chat.\\n\\n👤 <b>Admin:</b> @${admin}\\n⏱️ <b>Reply time:</b> Within 24 hours\\n\\nPlease explain your full issue in a <b>single message</b>. Add a screenshot or video recording if it helps.\\n\\n👇 Tap the button below to contact admin`;
+}
+export function supportKeyboard() {
+  const admin = supportAdminUsername();
+  return keyboard([
+    [{ text: `💬 Message @${admin}`, url: `https://t.me/${admin}`, style: "primary" }],
+    [{ text: "⬅️ Back", callback_data: "home", style: "danger" }],
+  ]);
 }
 export function formatSupportDescriptionPrompt(category: SupportCategory, context?: { orderName?: string; paymentMethod?: string }) {
   const labels: Record<SupportCategory, string> = { completed_order: "Order issue", payment_verification: "Payment issue", bot_issue: "Bot issue", other: "Other" };
@@ -833,13 +844,8 @@ async function submitSupportTicket(user: TelegramUser, body: string, draft: Supp
 }
 
 async function showSupportMenu(chatId: number, messageId?: number, userId?: number) {
-  let openTicketId: number | undefined;
-  if (userId) {
-    const db = await getDb();
-    const account = db ? (await db.select().from(botUsers).where(eq(botUsers.telegramUserId, userId)).limit(1))[0] : undefined;
-    openTicketId = account ? (await findOpenSupportTicket(account.id, activeSupportTickets.get(userId)))?.id : undefined;
-  }
-  await respond(chatId, formatSupportPrompt(openTicketId), supportCategoryKeyboard(openTicketId), messageId);
+  if (userId) { pendingSupportMessages.delete(userId); activeSupportTickets.delete(userId); }
+  await respond(chatId, formatSupportPrompt(), supportKeyboard(), messageId);
 }
 async function showSupportContinue(chatId: number, userId: number, ticketId: number, messageId?: number) {
   const db = await getDb();
@@ -2150,32 +2156,7 @@ export async function handleCallback(query: TelegramCallbackQuery, options: { sk
     pendingSupportMessages.delete(userId);
     return showHome(chatId, userId, messageId);
   }
-  if (action.kind === "support_history") return showSupportHistory(chatId, userId, 0, messageId);
-  if (action.kind === "tickets_page") return showSupportHistory(chatId, userId, action.page, messageId);
-  if (action.kind === "ticket_detail") return showSupportTicketDetail(chatId, userId, action.id, messageId);
-  if (action.kind === "support_continue") return showSupportContinue(chatId, userId, action.id, messageId);
-  if (action.kind === "support_close") return closeUserSupportTicket(chatId, userId, action.id, messageId);
-  if (action.kind === "support_category") return beginSupportCategory(chatId, userId, action.category, messageId);
-  if (action.kind === "support_page") return showSupportOrderPicker(chatId, userId, action.page, messageId);
-  if (action.kind === "support_order") {
-    const draft = pendingSupportMessages.get(userId);
-    if (!draft || draft.step !== "order") return showSupportMenu(chatId, messageId, userId);
-    const db = await getDb();
-    if (!db) throw new Error("Database is unavailable");
-    const user = (await db.select().from(botUsers).where(eq(botUsers.telegramUserId, userId)).limit(1))[0];
-    const order = user ? (await db.select().from(orders).where(and(eq(orders.id, action.id), eq(orders.botUserId, user.id), or(eq(orders.status, "fulfilled"), eq(orders.status, "paid")))).limit(1))[0] : undefined;
-    if (!order) return showSupportOrderPicker(chatId, userId, 0, messageId);
-    const product = (await db.select().from(products).where(eq(products.id, order.productId)).limit(1))[0];
-    pendingSupportMessages.set(userId, { ...draft, step: "description", orderId: order.id, expiresAt: Date.now() + SUPPORT_MESSAGE_WINDOW_MS });
-    return respond(chatId, formatSupportDescriptionPrompt("completed_order", { orderName: product?.name ?? `Order #${order.id}` }), supportDescriptionKeyboard(), messageId);
-  }
-  if (action.kind === "support_payment") {
-    const draft = pendingSupportMessages.get(userId);
-    const paymentMethod = supportPaymentName(action.id);
-    if (!draft || draft.step !== "payment_method" || !paymentMethod) return showSupportMenu(chatId, messageId, userId);
-    pendingSupportMessages.set(userId, { ...draft, step: "description", paymentMethod, expiresAt: Date.now() + SUPPORT_MESSAGE_WINDOW_MS });
-    return respond(chatId, formatSupportDescriptionPrompt("payment_verification", { paymentMethod }), supportDescriptionKeyboard(), messageId);
-  }
+  if (["support_history", "tickets_page", "ticket_detail", "support_continue", "support_close", "support_category", "support_page", "support_order", "support_payment"].includes(action.kind)) return showSupportMenu(chatId, messageId, userId);
   if (action.kind === "reward") return claimReferralReward(chatId, userId, action.id, messageId);
   if (purchaseRoute === "quantity_prompt" && (action.kind === "buy" || (action.kind === "buyqty" && action.quantity === 0))) return showQuantityPrompt(chatId, action.id, messageId);
   if (purchaseRoute === "purchase_review" && action.kind === "buyqty") return showPurchaseReview(chatId, userId, action.id, action.quantity, messageId);
@@ -2478,45 +2459,6 @@ export async function handleMessage(message: TelegramMessage) {
     if (!credited.ok) return respond(message.chat.id, "⚠️ Your bot wallet could not be found. Send /start and try again.", buildHomeKeyboard());
     scheduleDriveSync("wallet_balance");
     return respond(message.chat.id, `✅ <b>Wallet credited</b>\n\n💰 Added: <b>$${(credited.amountCents / 100).toFixed(2)} ${credited.asset}</b>\n🧾 Transaction: <code>${credited.transactionId}</code>\n\nYour new balance is available in Wallet.`, buildWalletKeyboard());
-  }
-  const pendingSupport = pendingSupportMessages.get(user.id);
-  const supportBody = (message.text ?? message.caption ?? "").trim();
-  const supportMedia = supportMediaFromMessage(message);
-  if (pendingSupport && pendingSupport.expiresAt > Date.now() && !supportBody.startsWith("/") && (supportBody || supportMedia)) {
-    if (pendingSupport.step !== "description") {
-      if (pendingSupport.step === "order") return showSupportOrderPicker(message.chat.id, user.id, 0);
-      if (pendingSupport.step === "payment_method") return respond(message.chat.id, "Please choose a payment method using the buttons above.", supportPaymentKeyboard());
-      return showSupportMenu(message.chat.id, undefined, user.id);
-    }
-    pendingSupportMessages.delete(user.id);
-    try {
-      const submitted = await submitSupportTicket(user, supportBody || `📎 ${supportMediaLabel(supportMedia)} attachment`, pendingSupport, supportMedia);
-      activeSupportTickets.set(user.id, Number(submitted.ticketId));
-      return sendMessage(message.chat.id, submitted.existing ? formatSupportFollowupAdded(Number(submitted.ticketId)) : formatSupportSubmitted(submitted.ticketId), supportOpenTicketKeyboard(Number(submitted.ticketId)));
-    } catch (error) {
-      recordTelegramFailure("support_ticket", error, { userId: user.id, chatId: message.chat.id });
-      return sendMessage(message.chat.id, "⚠️ Support is temporarily unavailable. Please try again later or contact the administrator directly.");
-    }
-  }
-  if (pendingSupport && pendingSupport.expiresAt <= Date.now()) pendingSupportMessages.delete(user.id);
-  const pendingQuantityForSupportGuard = pendingCustomQuantities.get(user.id);
-  if (!supportBody.startsWith("/") && (supportBody || supportMedia) && !(pendingQuantityForSupportGuard && pendingQuantityForSupportGuard.expiresAt > Date.now())) {
-    const db = await getDb();
-    const account = db ? (await db.select().from(botUsers).where(eq(botUsers.telegramUserId, user.id)).limit(1))[0] : undefined;
-    const openTicket = account ? await findOpenSupportTicket(account.id, activeSupportTickets.get(user.id)) : undefined;
-    if (openTicket) {
-      const body = supportBody || `📎 ${supportMediaLabel(supportMedia)} attachment`;
-      try {
-        await recordSupportMessage(openTicket.id, "user", body, supportMedia);
-        await db!.update(supportTickets).set({ status: "open", updatedAt: new Date() }).where(eq(supportTickets.id, openTicket.id));
-        activeSupportTickets.set(user.id, openTicket.id);
-        await forwardSupportFollowup(openTicket.id, user, body, supportMedia);
-        return sendMessage(message.chat.id, formatSupportFollowupAdded(openTicket.id), supportOpenTicketKeyboard(openTicket.id));
-      } catch (error) {
-        recordTelegramFailure("support_followup", error, { userId: user.id, ticketId: openTicket.id, chatId: message.chat.id });
-        return sendMessage(message.chat.id, "⚠️ Your support message could not be delivered. Please try again.");
-      }
-    }
   }
   const pending = pendingCustomQuantities.get(user.id);
   if (pending && pending.expiresAt > Date.now()) {

@@ -173,11 +173,11 @@ describe("Telegram presentation and notification helpers", () => {
     expect(order).toContain("<pre>activation-link</pre>");
     expect(home).toContain("✅ Membership active");
     expect(formatMembershipMessage()).toContain("🔐 <b>Membership required</b>");
-    expect(formatSupportPrompt()).toContain("🆘 <b>Support Center</b>");
-    expect(formatSupportPrompt()).toContain("Choose a category below to continue.");
-    expect(formatSupportPrompt(42)).toContain("Open ticket #42");
-    expect(formatSupportPrompt(42)).toContain("You can send any message, screenshot, or video here.");
-    expect(formatSupportPrompt(42)).not.toContain("manually closes");
+    expect(formatSupportPrompt()).toContain("🆘 <b>Support</b>");
+    expect(formatSupportPrompt()).toContain("Message our admin in private chat");
+    expect(formatSupportPrompt()).toContain("explain your full issue in a <b>single message</b>");
+    expect(formatSupportPrompt()).toContain("screenshot or video recording");
+    expect(formatSupportPrompt()).not.toContain("ticket");
         expect(formatSupportDescriptionPrompt("other")).toContain("Describe your problem");
     expect(formatSupportDescriptionPrompt("other")).toContain("You can send any message, screenshot, or video here.");
     expect(formatSupportSubmitted("42")).toContain("✅ <b>Ticket opened — #42</b>");
