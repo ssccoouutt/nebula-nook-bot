@@ -14,7 +14,7 @@ function context(role: "admin" | "user"): TrpcContext {
 describe("admin authorization", () => {
   it("allows overview access without a sign-in session", async () => {
     const caller = appRouter.createCaller(context("user"));
-    await expect(caller.admin.overview()).resolves.toMatchObject({ users: expect.any(Number), activeProducts: expect.any(Number), openTickets: expect.any(Number), orders: expect.any(Number) });
+    await expect(caller.admin.overview()).resolves.toMatchObject({ users: expect.any(Number), activeProducts: expect.any(Number), orders: expect.any(Number) });
   });
 
   it("returns sortable enriched users and activity-window summaries", async () => {

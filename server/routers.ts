@@ -5,7 +5,7 @@ import { getSessionCookieOptions } from "./_core/cookies";
 import { systemRouter } from "./_core/systemRouter";
 import { publicProcedure, router } from "./_core/trpc";
 import { getDb } from "./db";
-import { binancePayDeposits, botSettings, botUsers, broadcasts, orders, paymentIntents, referrals, products, supportTickets, walletLedger } from "../drizzle/schema";
+import { binancePayDeposits, botSettings, botUsers, broadcasts, orders, paymentIntents, referrals, products, walletLedger } from "../drizzle/schema";
 import { TRPCError } from "@trpc/server";
 import { scheduleDriveSync } from "./googleDrivePersistence";
 import { orderHistorySearchText, resolveOrderHistorySnapshot } from "./orderHistory";
@@ -89,13 +89,12 @@ export const appRouter = router({
   admin: router({
     overview: adminProcedure.query(async () => {
       const db = await database();
-      const [users, activeProducts, openTickets, ordersCount] = await Promise.all([
+      const [users, activeProducts, ordersCount] = await Promise.all([
         db.select({ count: sql<number>`count(*)` }).from(botUsers),
         db.select({ count: sql<number>`count(*)` }).from(products).where(eq(products.active, 1)),
-        db.select({ count: sql<number>`count(*)` }).from(supportTickets).where(eq(supportTickets.status, "open")),
         db.select({ count: sql<number>`count(*)` }).from(orders),
       ]);
-      return { users: Number(users[0]?.count ?? 0), activeProducts: Number(activeProducts[0]?.count ?? 0), openTickets: Number(openTickets[0]?.count ?? 0), orders: Number(ordersCount[0]?.count ?? 0) };
+      return { users: Number(users[0]?.count ?? 0), activeProducts: Number(activeProducts[0]?.count ?? 0), orders: Number(ordersCount[0]?.count ?? 0) };
     }),
     salesSummary: adminProcedure.query(async () => {
       const db = await database();
@@ -175,12 +174,11 @@ export const appRouter = router({
     }),
     users: adminProcedure.input(z.object({ sort: z.enum(["lastActivity", "balance", "createdAt", "orders", "referrals", "totalSpent"]).default("lastActivity"), direction: z.enum(["asc", "desc"]).default("desc") }).optional()).query(async ({ input }) => {
       const db = await database();
-      const [rows, orderRows, ledgerRows, referralRows, ticketRows, paymentRows] = await Promise.all([
+      const [rows, orderRows, ledgerRows, referralRows, paymentRows] = await Promise.all([
         db.select().from(botUsers),
         db.select({ botUserId: orders.botUserId, count: sql<number>`count(*)`, totalSpent: sql<number>`coalesce(sum(${orders.amountCents}), 0)`, lastAt: sql<number>`max(${orders.updatedAt})` }).from(orders).where(or(eq(orders.status, "fulfilled"), eq(orders.status, "paid"))).groupBy(orders.botUserId),
         db.select({ botUserId: walletLedger.botUserId, count: sql<number>`count(*)`, lastAt: sql<number>`max(${walletLedger.createdAt})` }).from(walletLedger).groupBy(walletLedger.botUserId),
         db.select({ referrerId: referrals.referrerId, count: sql<number>`count(*)`, lastAt: sql<number>`max(${referrals.createdAt})` }).from(referrals).groupBy(referrals.referrerId),
-        db.select({ botUserId: supportTickets.botUserId, count: sql<number>`count(*)`, lastAt: sql<number>`max(${supportTickets.updatedAt})` }).from(supportTickets).groupBy(supportTickets.botUserId),
         db.select({ botUserId: paymentIntents.botUserId, lastAt: sql<number>`max(${paymentIntents.updatedAt})` }).from(paymentIntents).groupBy(paymentIntents.botUserId),
       ]);
       const byUser = new Map<number, { orders: number; referrals: number; totalSpent: number; lastActivity: number }>();
@@ -188,7 +186,6 @@ export const appRouter = router({
       for (const row of orderRows) { touch(row.botUserId, row.count, row.lastAt, "orders"); const current = byUser.get(row.botUserId); if (current) current.totalSpent = Number(row.totalSpent ?? 0); }
       for (const row of ledgerRows) { const current = byUser.get(row.botUserId) ?? { orders: 0, referrals: 0, totalSpent: 0, lastActivity: 0 }; current.lastActivity = Math.max(current.lastActivity, Number(row.lastAt ?? 0)); byUser.set(row.botUserId, current); }
       for (const row of referralRows) touch(row.referrerId, row.count, row.lastAt, "referrals");
-      for (const row of ticketRows) { const current = byUser.get(row.botUserId) ?? { orders: 0, referrals: 0, totalSpent: 0, lastActivity: 0 }; current.lastActivity = Math.max(current.lastActivity, Number(row.lastAt ?? 0)); byUser.set(row.botUserId, current); }
       for (const row of paymentRows) { const current = byUser.get(row.botUserId) ?? { orders: 0, referrals: 0, totalSpent: 0, lastActivity: 0 }; current.lastActivity = Math.max(current.lastActivity, Number(row.lastAt ?? 0)); byUser.set(row.botUserId, current); }
       const enriched = rows.map((row) => { const stats = byUser.get(row.id) ?? { orders: 0, referrals: 0, totalSpent: 0, lastActivity: 0 }; return { ...row, orderCount: stats.orders, referralCount: stats.referrals, totalSpentCents: stats.totalSpent, lastActivity: dashboardLastActivity(row.updatedAt.getTime(), stats.lastActivity) }; });
       const direction = input?.direction === "asc" ? 1 : -1;
@@ -203,15 +200,14 @@ export const appRouter = router({
       const dayStart = new Date(`${day}T00:00:00.000Z`).getTime();
       const dayEnd = dayStart + 86_400_000;
       const thirtyDaysAgo = now - 30 * 86_400_000;
-      const [users, ordersRows, ledgerRows, referralRows, ticketsRows, paymentsRows] = await Promise.all([
+      const [users, ordersRows, ledgerRows, referralRows, paymentsRows] = await Promise.all([
         db.select().from(botUsers),
         db.select({ botUserId: orders.botUserId, at: orders.updatedAt }).from(orders).where(sql`${orders.updatedAt} >= ${thirtyDaysAgo}`),
         db.select({ botUserId: walletLedger.botUserId, at: walletLedger.createdAt }).from(walletLedger).where(sql`${walletLedger.createdAt} >= ${thirtyDaysAgo}`),
         db.select({ botUserId: referrals.referrerId, at: referrals.createdAt }).from(referrals).where(sql`${referrals.createdAt} >= ${thirtyDaysAgo}`),
-        db.select({ botUserId: supportTickets.botUserId, at: supportTickets.updatedAt }).from(supportTickets).where(sql`${supportTickets.updatedAt} >= ${thirtyDaysAgo}`),
         db.select({ botUserId: paymentIntents.botUserId, at: paymentIntents.updatedAt }).from(paymentIntents).where(sql`${paymentIntents.updatedAt} >= ${thirtyDaysAgo}`),
       ]);
-      const events = [...ordersRows, ...ledgerRows, ...referralRows, ...ticketsRows, ...paymentsRows];
+      const events = [...ordersRows, ...ledgerRows, ...referralRows, ...paymentsRows];
       const todayActiveIds = new Set<number>(); const selectedDayIds = new Set<number>(); const last30Ids = new Set<number>();
       for (const event of events) { const timestamp = event.at instanceof Date ? event.at.getTime() : Number(event.at); if (timestamp >= thirtyDaysAgo) last30Ids.add(event.botUserId); if (timestamp >= dayStart && timestamp < dayEnd) selectedDayIds.add(event.botUserId); }
       for (const user of users) {
@@ -226,12 +222,11 @@ export const appRouter = router({
       const db = await database();
       const user = (await db.select().from(botUsers).where(eq(botUsers.id, input.userId)).limit(1))[0];
       if (!user) throw new TRPCError({ code: "NOT_FOUND", message: "Bot user not found" });
-      const [userOrders, userLedger, userDeposits, userReferrals, userTickets, userPayments] = await Promise.all([
+      const [userOrders, userLedger, userDeposits, userReferrals, userPayments] = await Promise.all([
         db.select().from(orders).where(eq(orders.botUserId, input.userId)),
         db.select().from(walletLedger).where(eq(walletLedger.botUserId, input.userId)),
         db.select().from(binancePayDeposits).where(eq(binancePayDeposits.botUserId, input.userId)),
         db.select().from(referrals).where(sql`${referrals.referrerId} = ${input.userId} OR ${referrals.referredUserId} = ${input.userId}`),
-        db.select().from(supportTickets).where(eq(supportTickets.botUserId, input.userId)),
         db.select().from(paymentIntents).where(eq(paymentIntents.botUserId, input.userId)),
       ]);
       const events = [
@@ -240,7 +235,6 @@ export const appRouter = router({
         ...userLedger.map((row) => ({ type: "wallet", id: row.id, at: row.createdAt.getTime(), label: `${row.kind} · ${row.note ?? "Wallet ledger entry"}`, amountCents: row.amountCents })),
         ...userDeposits.map((row) => ({ type: "deposit", id: row.id, at: row.createdAt.getTime(), label: `Verified ${row.asset} deposit · ${row.transactionId}`, amountCents: row.amountCents })),
         ...userReferrals.map((row) => ({ type: "referral", id: row.id, at: row.createdAt.getTime(), label: row.referrerId === input.userId ? `Referral invited user #${row.referredUserId}` : `Joined through referral #${row.referrerId}`, amountCents: row.bonusCents })),
-        ...userTickets.map((row) => ({ type: "support", id: row.id, at: row.updatedAt.getTime(), label: `Support ticket #${row.id} · ${row.status}`, amountCents: 0 })),
         ...userPayments.map((row) => ({ type: "payment", id: row.id, at: row.updatedAt.getTime(), label: `Payment intent #${row.id} · ${row.method} · ${row.status}`, amountCents: row.amountCents })),
       ].sort((a, b) => b.at - a.at);
       return { user, events };
@@ -317,7 +311,6 @@ export const appRouter = router({
       }
       return { success: true };
     }),
-    tickets: adminProcedure.query(async () => (await database()).select().from(supportTickets).orderBy(desc(supportTickets.createdAt)).limit(200)),
     configureWebhook: adminProcedure.mutation(async ({ ctx }) => {
       const protocol = String(ctx.req.headers["x-forwarded-proto"] ?? ctx.req.protocol ?? "https").split(",")[0].trim();
       const host = String(ctx.req.headers["x-forwarded-host"] ?? ctx.req.headers.host ?? "").split(",")[0].trim();

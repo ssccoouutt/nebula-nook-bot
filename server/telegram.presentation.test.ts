@@ -22,11 +22,6 @@ import {
   normalizeWarrantyText,
   formatShopSummary,
   formatSupportPrompt,
-  formatSupportSubmitted,
-  formatSupportDescriptionPrompt,
-  formatSupportFollowupAdded,
-  formatSupportTicketDetail,
-  formatSupportTicketClosedForUser,
   resolveNotificationChatId,
       diagnoseConfiguredAdminChatId,
     resolveConfiguredAdminChatId,
@@ -34,13 +29,7 @@ import {
   buildHomeKeyboard,
   buildAdminKeyboard,
   formatAdminHomeMessage,
-  parseAdminReplyCommand,
-  parseAdminCloseTicketCommand,
-  normalizeAdminTicketText,
   normalizeTelegramMessageText,
-  formatAdminTelegramId,
-  formatAdminTicketClosedMessage,
-  formatAdminTicketRecord,
   parseAdminCustomEmojiMapping,
   isAuthorizedAdminMessage,
   buildMembershipKeyboard,
@@ -178,24 +167,6 @@ describe("Telegram presentation and notification helpers", () => {
     expect(formatSupportPrompt()).toContain("explain your full issue in a <b>single message</b>");
     expect(formatSupportPrompt()).toContain("screenshot or video recording");
     expect(formatSupportPrompt()).not.toContain("ticket");
-        expect(formatSupportDescriptionPrompt("other")).toContain("Describe your problem");
-    expect(formatSupportDescriptionPrompt("other")).toContain("You can send any message, screenshot, or video here.");
-    expect(formatSupportSubmitted("42")).toContain("✅ <b>Ticket opened — #42</b>");
-    expect(formatSupportSubmitted("42")).toContain("You can send any message, screenshot, or video here.");
-        expect(formatSupportFollowupAdded(42)).toContain("Added to support ticket #42");
-    const ticketDetail = formatSupportTicketDetail(
-      { id: 42, category: "other", status: "answered", message: "first", createdAt: "2026-12-10T04:00:00.000Z" },
-      [
-        { senderType: "user", message: "first", createdAt: "2026-12-10T04:00:00.000Z" },
-        { senderType: "user", message: "📎 Photo attachment", mediaType: "photo", createdAt: "2026-12-10T04:01:00.000Z" },
-        { senderType: "admin", message: "checking", createdAt: "2026-12-10T04:02:00.000Z" },
-      ],
-    );
-    expect(ticketDetail).toContain("Answered — ticket still open");
-    expect(ticketDetail).toContain("💬 <b>Conversation</b>");
-    expect(ticketDetail).toContain("Photo attachment");
-    expect(ticketDetail).toContain("checking");
-    expect(formatSupportTicketClosedForUser(42)).toContain("Support ticket #42 closed");
     expect(resolveConfiguredAdminChatId({ legacy: "7729451498" })).toBe(7729451498);
     expect(resolveConfiguredAdminChatId({ legacy: "" })).toBeNull();
     expect(diagnoseConfiguredAdminChatId({ legacy: "7729451498" })).toMatchObject({ source: "explicit", rawPresent: true, rawLength: 10, trimmedLength: 10, masked: "77••••98", valid: true, reason: "valid positive private chat ID" });
@@ -296,8 +267,8 @@ describe("Telegram presentation and notification helpers", () => {
     expect(parseTelegramCallbackAction("orders")).toEqual({ kind: "orders" });
     expect(parseTelegramCallbackAction("profile")).toEqual({ kind: "profile" });
     expect(parseTelegramCallbackAction("support")).toEqual({ kind: "support" });
-    expect(parseTelegramCallbackAction("support_continue:42")).toEqual({ kind: "support_continue", id: 42 });
-    expect(parseTelegramCallbackAction("support_close:42")).toEqual({ kind: "support_close", id: 42 });
+    expect(parseTelegramCallbackAction("support_continue:42")).toBeNull();
+    expect(parseTelegramCallbackAction("support_close:42")).toBeNull();
     expect(parseTelegramCallbackAction("verify_membership")).toEqual({ kind: "verify_membership" });
     expect(parseTelegramCallbackAction("shop")).toEqual({ kind: "shop", id: 0 });
     expect(parseTelegramCallbackAction("shop:2")).toEqual({ kind: "shop", id: 2 });
@@ -311,12 +282,12 @@ describe("Telegram presentation and notification helpers", () => {
     expect(parseTelegramCallbackAction("customqty:7")).toEqual({ kind: "customqty", id: 7 });
     expect(parseTelegramCallbackAction("pricealert:7")).toEqual({ kind: "pricealert", id: 7 });
     expect(parseTelegramCallbackAction("walletamount:1000")).toEqual({ kind: "walletamount", amountCents: 1000 });
-    expect(parseTelegramCallbackAction("admin_tickets")).toEqual({ kind: "admin_tickets" });
+    expect(parseTelegramCallbackAction("admin_tickets")).toBeNull();
     expect(parseTelegramCallbackAction("admin_broadcast_help")).toEqual({ kind: "admin_broadcast_help" });
     expect(parseTelegramCallbackAction("admin_settings")).toEqual({ kind: "admin_settings" });
     expect(parseTelegramCallbackAction("admin_diagnostics")).toEqual({ kind: "admin_diagnostics" });
     expect(parseTelegramCallbackAction("admin_delete_help")).toEqual({ kind: "admin_delete_help" });
-    expect(parseTelegramCallbackAction("admin_close_ticket:2")).toEqual({ kind: "admin_close_ticket", id: 2 });
+    expect(parseTelegramCallbackAction("admin_close_ticket:2")).toBeNull();
     expect(parseTelegramCallbackAction("unknown:7")).toBeNull();
     expect(parseTelegramCallbackAction("product:nope")).toBeNull();
   });
@@ -440,13 +411,6 @@ describe("Telegram presentation and notification helpers", () => {
       if (previous === undefined) delete process.env.ENABLED_PAYMENT_OPTIONS;
       else process.env.ENABLED_PAYMENT_OPTIONS = previous;
     }
-  });
-
-  it("parses administrator replies with numeric ticket IDs and bot command mentions", () => {
-    expect(parseAdminReplyCommand("/reply 42 We are checking this now")).toEqual({ ticketId: 42, response: "We are checking this now" });
-    expect(parseAdminReplyCommand("/reply@Toolsmania_bot #42  Please wait a moment. ")).toEqual({ ticketId: 42, response: "Please wait a moment." });
-    expect(parseAdminReplyCommand("/reply 42")).toBeNull();
-    expect(parseAdminReplyCommand("/reply ticket hello")).toBeNull();
   });
 
   it("keeps Bot Statistics on the administrator keyboard instead of the normal-user menu", () => {
@@ -609,18 +573,6 @@ describe("Telegram presentation and notification helpers", () => {
     expect(buildConfirmedPurchasePlan(1000, 299, 2, 3)).toEqual({ ok: false, status: "out_of_stock", totalCents: 897 });
   });
 
-  it("normalizes admin ticket text and validates close-ticket commands", () => {
-    expect(normalizeTelegramMessageText("first\\nsecond\\r\\nthird")).toBe("first\nsecond\nthird");
-    expect(normalizeAdminTicketText("first\\nsecond")).toBe("first\nsecond");
-    expect(normalizeAdminTicketText("<unsafe> & text")).toBe("unsafe  text");
-    expect(formatAdminTelegramId(990321391)).toBe("990321391");
-    expect(formatAdminTelegramId("The_servitor")).toBe("unavailable in stored record");
-    expect(parseAdminCloseTicketCommand("/close 46")).toBe(46);
-    expect(parseAdminCloseTicketCommand("/close@Toolsmania_bot #84")).toBe(84);
-    expect(parseAdminCloseTicketCommand("/close nope")).toBeNull();
-    expect(formatAdminTicketClosedMessage(46)).toContain("Google Drive synchronization is queued in the background");
-  });
-
   it("parses an admin custom emoji mapping from Telegram entities", () => {
     expect(parseAdminCustomEmojiMapping({
       text: "🙂=✅",
@@ -629,27 +581,11 @@ describe("Telegram presentation and notification helpers", () => {
     expect(parseAdminCustomEmojiMapping({ text: "🙂=✅", entities: [] })).toBeNull();
   });
 
-  it("renders the canonical support ticket ID independently from the joined bot-user ID", () => {
-    const rendered = formatAdminTicketRecord({
-      ticketId: 4,
-      message: "Hi\\nPlease help",
-      createdAt: "2026-08-21T05:24:59.258Z",
-      username: "itszeeshan196",
-      telegramUserId: 990321391,
-    });
-    expect(rendered).toContain("Ticket #4");
-    expect(rendered).toContain("Telegram ID: <code>990321391</code>");
-    expect(rendered).toContain("Hi\nPlease help");
-    expect(rendered).toContain("/reply 4 your response");
-    expect(rendered).toContain("/close 4");
-    expect(rendered).not.toContain("Ticket #2");
-  });
-
   it("keeps the administrator menu isolated from normal-user features", () => {
     const previous = process.env.TELEGRAM_ADMIN_CHAT_ID;
     process.env.TELEGRAM_ADMIN_CHAT_ID = "990321391";
     const adminKeyboard = buildAdminKeyboard().inline_keyboard;
-    expect(adminKeyboard.flat().map((button) => button.callback_data)).toEqual(["admin_stats", "admin_tickets", "admin_broadcast_help", "admin_settings", "admin_diagnostics", "admin_delete_help"]);
+    expect(adminKeyboard.flat().map((button) => button.callback_data)).toEqual(["admin_stats", "admin_broadcast_help", "admin_settings", "admin_diagnostics", "admin_delete_help"]);
     expect(adminKeyboard.flat().some((button) => button.web_app || button.url)).toBe(false);
     expect(adminKeyboard.flat().some((button) => ["shop", "wallet", "orders", "profile", "support", "home"].includes(button.callback_data ?? ""))).toBe(false);
     expect(formatAdminHomeMessage()).toContain("Admin Control Center");
